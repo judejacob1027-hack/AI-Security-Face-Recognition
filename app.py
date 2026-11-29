@@ -1,3 +1,25 @@
+﻿
+from role_selection import show_role_selection as render_role_selection
+
+selected_login_role = None
+
+
+def show_role_selection_screen():
+    global selected_login_role
+    selected_login_role = None
+    render_role_selection(
+        root,
+        show_login,
+        BG,
+        CARD,
+        GREEN,
+        TEXT,
+        MUTED
+    )
+
+
+from app_lock import is_full_app_locked, FullAppLockError
+from rbac import has_permission
 # ============================================================
 # AI SECURITY - FACE RECOGNITION
 # COMPLETE SINGLE-FILE app.py
@@ -50,7 +72,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 # CONFIGURATION
 # ============================================================
 
-APP_TITLE = "AI SECURITY - FACE RECOGNITION"
+APP_TITLE = "AXION AI - INTELLIGENT SECURITY SYSTEM"
 
 SECURE_DIR = "secure_data"
 SECURE_FACES_DIR = os.path.join(
@@ -91,9 +113,30 @@ LEGACY_INCIDENTS_DIR = "security_incidents"
 
 # Admin password.
 # Change this before using the application in production.
-ADMIN_PASSWORD = "admin123"
+ADMIN_PASSWORD = None
 
+# Face recognition distance configuration
+# Lower value = stricter matching
+# Higher value = more tolerant matching
 FACE_THRESHOLD = 0.48
+
+FACE_THRESHOLD_MIN = 0.30
+FACE_THRESHOLD_MAX = 0.60
+
+def get_face_threshold():
+    try:
+        value = float(FACE_THRESHOLD)
+
+        if value < FACE_THRESHOLD_MIN:
+            return FACE_THRESHOLD_MIN
+
+        if value > FACE_THRESHOLD_MAX:
+            return FACE_THRESHOLD_MAX
+
+        return value
+
+    except (TypeError, ValueError):
+        return 0.48
 
 # Login protection
 MAX_LOGIN_ATTEMPTS = 2
@@ -102,13 +145,13 @@ INITIAL_LOCKOUT_SECONDS = 5 * 60
 MAX_LOCKOUT_SECONDS = 60 * 60
 
 # User account protection
-USER_MAX_LOGIN_ATTEMPTS = 3
+USER_MAX_LOGIN_ATTEMPTS = 2
 USER_INITIAL_LOCKOUT = 60
 USER_MAX_LOCKOUT = 30 * 60
 
 # Liveness
 BLINK_EAR_THRESHOLD = 0.21
-BLINK_MIN_CLOSED_FRAMES = 2
+BLINK_MIN_CLOSED_FRAMES = 1
 LIVENESS_TIMEOUT_SECONDS = 8
 
 # UI
@@ -189,6 +232,7 @@ latest_results = []
 stable_name = ""
 stable_count = 0
 last_recognized_name = ""
+last_attendance_marked = None
 unknown_alerted = False
 last_incident_id = ""
 
@@ -354,11 +398,6 @@ def valid_password(password):
     )
 
 
-ADMIN_PASSWORD_HASH = hash_password(
-    ADMIN_PASSWORD
-)
-
-
 # ============================================================
 # USER ACCOUNT STORAGE
 # ============================================================
@@ -419,6 +458,18 @@ def create_user_account(
     password,
     role="USER"
 ):
+
+    # ACCOUNT ROLE VALIDATION
+    allowed_roles = {
+        "ADMIN",
+        "SECURITY_OFFICER",
+        "VIEWER",
+        "USER"
+    }
+
+    if not isinstance(role, str) or role not in allowed_roles:
+        return False, "Invalid account role."
+
     username = username.strip()
 
     if not username_valid(
@@ -839,6 +890,17 @@ def log_security_event(
             ]
         )
 
+        # ====================================================
+        # SECURITY LOG CAPACITY
+        # Keep header + latest 1000 events
+        # ====================================================
+
+        MAX_SECURITY_LOG_ENTRIES = 1000
+
+        if len(rows) > MAX_SECURITY_LOG_ENTRIES + 1:
+            rows = rows[:1] + rows[-MAX_SECURITY_LOG_ENTRIES:]
+
+
         output = io.StringIO(
             newline=""
         )
@@ -896,6 +958,9 @@ def read_security_log_rows():
 
 
 def view_security_log():
+    if not has_permission(current_user_role, "view_events"):
+        raise PermissionError("Access denied: view_events")
+
     rows = read_security_log_rows()
 
     window = tk.Toplevel(root)
@@ -1386,63 +1451,65 @@ def collect_user_profile():
 # ============================================================
 
 def open_camera():
-    backends = []
+    """
+    Open the Windows default webcam reliably.
+    Camera testing confirmed index 0 works.
+    """
 
-    if hasattr(
-        cv2,
-        "CAP_DSHOW"
-    ):
-        backends.append(
+    camera_index = 0
+
+    try:
+        cap = cv2.VideoCapture(
+            camera_index,
             cv2.CAP_DSHOW
         )
 
-    if hasattr(
-        cv2,
-        "CAP_MSMF"
-    ):
-        backends.append(
-            cv2.CAP_MSMF
-        )
-
-    backends.append(
-        cv2.CAP_ANY
-    )
-
-    for backend in backends:
-        try:
-            cap = cv2.VideoCapture(
-                0,
-                backend
-            )
-
-            if cap.isOpened():
-                cap.set(
-                    cv2.CAP_PROP_FRAME_WIDTH,
-                    640
-                )
-
-                cap.set(
-                    cv2.CAP_PROP_FRAME_HEIGHT,
-                    480
-                )
-
-                cap.set(
-                    cv2.CAP_PROP_FPS,
-                    30
-                )
-
-                return cap
-
+        if not cap.isOpened():
             cap.release()
 
-        except Exception as error:
-            print(
-                "Camera error:",
-                error
+            cap = cv2.VideoCapture(
+                camera_index,
+                cv2.CAP_MSMF
             )
 
-    return None
+        if not cap.isOpened():
+            print("Camera could not be opened.")
+            return None
 
+        cap.set(
+            cv2.CAP_PROP_FRAME_WIDTH,
+            640
+        )
+
+        cap.set(
+            cv2.CAP_PROP_FRAME_HEIGHT,
+            480
+        )
+
+        cap.set(
+            cv2.CAP_PROP_FPS,
+            30
+        )
+
+        ret, frame = cap.read()
+
+        if not ret or frame is None:
+            print("Camera opened but no frame received.")
+            cap.release()
+            return None
+
+        print(
+            f"Camera ready: {frame.shape[1]}x{frame.shape[0]}"
+        )
+
+        return cap
+
+    except Exception as error:
+        print(
+            "Camera error:",
+            error
+        )
+        return None
 
 # ============================================================
 # FACE CAPTURE
@@ -1529,16 +1596,14 @@ def capture_user_faces(
     captured = 0
     cancelled = False
 
-    title = (
-        "Register Face - "
-        "SPACE = Capture | ESC = Cancel"
-    )
+    title = "Admin/Face Registration - SPACE = Capture | ESC = Cancel"
 
     try:
         while captured < number_of_images:
+
             ret, frame = cap.read()
 
-            if not ret:
+            if not ret or frame is None:
                 continue
 
             frame = cv2.flip(
@@ -1570,7 +1635,7 @@ def capture_user_faces(
 
             cv2.putText(
                 preview,
-                "Look at camera and press SPACE",
+                "Face the camera - press SPACE to capture",
                 (15, 450),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.65,
@@ -1583,35 +1648,64 @@ def capture_user_faces(
                 preview
             )
 
-            key = cv2.waitKey(
-                1
-            ) & 0xFF
+            key = cv2.waitKey(1) & 0xFF
 
             if key == 27:
                 cancelled = True
                 break
 
             if key == 32:
-                rgb = cv2.cvtColor(
+
+                # Reduce image size for more reliable/faster detection.
+                small_frame = cv2.resize(
                     frame,
+                    (0, 0),
+                    fx=0.5,
+                    fy=0.5
+                )
+
+                rgb_small = cv2.cvtColor(
+                    small_frame,
                     cv2.COLOR_BGR2RGB
                 )
 
-                locations = face_recognition.face_locations(
-                    rgb,
+                locations_small = face_recognition.face_locations(
+                    rgb_small,
+                    number_of_times_to_upsample=1,
                     model="hog"
                 )
 
-                if len(locations) == 0:
-                    print(
-                        "No face detected."
+                # If HOG does not detect at half-size,
+                # retry using the original frame.
+                if len(locations_small) == 0:
+                    rgb_full = cv2.cvtColor(
+                        frame,
+                        cv2.COLOR_BGR2RGB
                     )
+
+                    locations = face_recognition.face_locations(
+                        rgb_full,
+                        number_of_times_to_upsample=1,
+                        model="hog"
+                    )
+                else:
+                    locations = [
+                        (
+                            top * 2,
+                            right * 2,
+                            bottom * 2,
+                            left * 2
+                        )
+                        for top, right, bottom, left
+                        in locations_small
+                    ]
+
+                if len(locations) == 0:
+                    print("No face detected. Move closer and improve lighting.")
                     continue
 
                 if len(locations) > 1:
-                    print(
-                        "Multiple faces detected."
-                    )
+                    print("Multiple faces detected. Only one person should be visible.")
                     continue
 
                 captured += 1
@@ -1622,28 +1716,26 @@ def capture_user_faces(
                     captured
                 )
 
-                time.sleep(
-                    0.25
+                print(
+                    f"Face image captured: {captured}/{number_of_images}"
                 )
+
+                time.sleep(0.5)
 
     finally:
         cap.release()
-
         cv2.destroyAllWindows()
 
     if cancelled:
+
         user_dir = os.path.join(
             SECURE_FACES_DIR,
             user_name
         )
 
         try:
-            if os.path.isdir(
-                user_dir
-            ):
-                for file in os.listdir(
-                    user_dir
-                ):
+            if os.path.isdir(user_dir):
+                for file in os.listdir(user_dir):
                     os.remove(
                         os.path.join(
                             user_dir,
@@ -1651,9 +1743,7 @@ def capture_user_faces(
                         )
                     )
 
-                os.rmdir(
-                    user_dir
-                )
+                os.rmdir(user_dir)
 
         except Exception:
             pass
@@ -1662,6 +1752,62 @@ def capture_user_faces(
 
     return captured == number_of_images
 
+def release_full_app_lock():
+    """
+    Release the encrypted full-application lock after
+    successful administrator face + liveness verification.
+    """
+
+    lock_path = os.path.join(
+        SECURE_DIR,
+        "full_app_lock.enc"
+    )
+
+    try:
+        if os.path.exists(lock_path):
+
+            encrypted_data = read_encrypted_file(
+                lock_path
+            )
+
+            lock_data = pickle.loads(
+                encrypted_data
+            )
+
+            lock_data["locked"] = False
+            lock_data["released_at"] = datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+            write_encrypted_file(
+                lock_path,
+                pickle.dumps(
+                    lock_data,
+                    protocol=pickle.HIGHEST_PROTOCOL
+                )
+            )
+
+            log_security_event(
+                "FULL_APP_LOCK_RELEASED",
+                "Application unlocked after administrator recovery and password reset."
+            )
+
+            print(
+                "[SECURITY] FULL_APP_LOCK_RELEASED | "
+                "Administrator recovery and password reset completed"
+            )
+
+    except Exception as error:
+
+        log_security_event(
+            "FULL_APP_LOCK_RELEASE_ERROR",
+            f"Failed to release application lock: {error}"
+        )
+
+        print(
+            "[SECURITY] FULL_APP_LOCK_RELEASE_ERROR | "
+            f"{error}"
+        )
 
 # ============================================================
 # FACE TRAINING
@@ -1751,10 +1897,41 @@ def train_face_encodings():
 
 
 # ============================================================
-# REGISTER USER
+# FACE CAPACITY CONFIGURATION
 # ============================================================
 
+MAX_REGISTERED_USERS = 10
+
+# ============================================================
+# REGISTER USER# ============================================================
+
 def register_user():
+    if not has_permission(current_user_role, "register_face"):
+        raise PermissionError("Access denied: register_face")
+
+    current_users = get_users()
+
+    if len(current_users) >= MAX_REGISTERED_USERS:
+
+        messagebox.showwarning(
+            "User Capacity Reached",
+            (
+                f"Maximum registered user capacity "
+                f"({MAX_REGISTERED_USERS}) has been reached.`n`n"
+                "Remove an existing user before registering a new user."
+            )
+        )
+
+        log_security_event(
+            "FACE_CAPACITY_REACHED",
+            (
+                f"Maximum registered users reached: "
+                f"{MAX_REGISTERED_USERS}"
+            )
+        )
+
+        return
+
     profile = collect_user_profile()
 
     if not profile:
@@ -1839,6 +2016,9 @@ def register_user():
 # ============================================================
 
 def delete_user():
+    if not has_permission(current_user_role, "delete_face"):
+        raise PermissionError("Access denied: delete_face")
+
     users = get_users()
 
     if not users:
@@ -1940,6 +2120,9 @@ def delete_user():
 # ============================================================
 
 def view_user_profiles():
+    if not has_permission(current_user_role, "view_profiles"):
+        raise PermissionError("Access denied: view_profiles")
+
     users = get_users()
     profiles = load_user_profiles()
 
@@ -2258,6 +2441,9 @@ def mark_attendance(name):
 
 
 def view_attendance():
+    if not has_permission(current_user_role, "view_attendance"):
+        raise PermissionError("Access denied: view_attendance")
+
     rows = read_attendance_rows()
 
     window = tk.Toplevel(root)
@@ -2401,6 +2587,9 @@ def create_unknown_incident(
 
 
 def view_unknown_incidents():
+    if not has_permission(current_user_role, "view_incidents"):
+        raise PermissionError("Access denied: view_incidents")
+
     window = tk.Toplevel(root)
 
     window.title(
@@ -2701,6 +2890,8 @@ def reset_liveness():
     last_liveness_log_time = 0
 
 
+BLINK_MIN_CLOSED_FRAMES = 3
+
 def update_liveness(
     ear
 ):
@@ -2714,33 +2905,50 @@ def update_liveness(
     if ear is None:
         return "FACE ONLY"
 
+    print(
+        f"[LIVENESS] EAR={ear:.4f} | "
+        f"THRESHOLD={BLINK_EAR_THRESHOLD:.4f}"
+    )
+
     if ear < BLINK_EAR_THRESHOLD:
 
         liveness_closed_frames += 1
+        liveness_was_closed = True
 
-        if (
-            liveness_closed_frames
-            >= BLINK_MIN_CLOSED_FRAMES
-        ):
-            liveness_was_closed = True
+        print(
+            f"[LIVENESS] EYE CLOSED | "
+            f"Frames={liveness_closed_frames}"
+        )
 
-    else:
+        return "BLINK DETECTED"
 
-        if liveness_was_closed:
+    if liveness_was_closed:
+
+        if liveness_closed_frames >= BLINK_MIN_CLOSED_FRAMES:
+
             liveness_verified = True
             liveness_was_closed = False
             liveness_closed_frames = 0
 
+            print(
+                "[LIVENESS] BLINK DETECTED - LIVE VERIFIED"
+            )
+
             return "LIVE"
 
+        print(
+            "[LIVENESS] CLOSED PERIOD TOO SHORT - "
+            "BLINK NOT VERIFIED"
+        )
+
+        liveness_was_closed = False
         liveness_closed_frames = 0
 
+        return "BLINK TO VERIFY"
+
+    liveness_closed_frames = 0
+
     return "BLINK TO VERIFY"
-
-
-# ============================================================
-# FACE ANALYSIS
-# ============================================================
 
 def analyze_frame(
     frame
@@ -2811,7 +3019,7 @@ def analyze_frame(
                         float(
                             distances[best]
                         )
-                        <= FACE_THRESHOLD
+                        <= get_face_threshold()
                     ):
                         name = known_names[
                             best
@@ -2903,6 +3111,7 @@ def scanner_stop():
 # ============================================================
 
 def scanner_update():
+    global last_attendance_marked
     global camera_frame_count
     global processing_frame
     global unknown_alerted
@@ -3107,10 +3316,28 @@ def scanner_update():
             try:
                 import winsound
 
-                winsound.Beep(
-                    1000,
-                    500
-                )
+                def play_security_alarm():
+                    sequence = [
+                        (600, 250),
+                        (1000, 250),
+                        (1400, 250),
+                        (1000, 250),
+                        (600, 250),
+                        (1400, 350),
+                        (600, 250),
+                        (1000, 250),
+                        (1600, 400),
+                    ]
+
+                    for _ in range(5):
+                        for frequency, duration in sequence:
+                            winsound.Beep(frequency, duration)
+                            time.sleep(0.06)
+
+                threading.Thread(
+                    target=play_security_alarm,
+                    daemon=True
+                ).start()
 
             except Exception:
                 try:
@@ -3151,16 +3378,23 @@ def scanner_update():
                 marked = mark_attendance(
                     current_name
                 )
+                last_attendance_marked = marked
 
                 last_recognized_name = (
                     current_name
                 )
 
             if scanner_status_label:
-                scanner_status_label.config(
-                    text=f"VERIFIED: {current_name}",
-                    fg=GREEN
-                )
+                if last_attendance_marked:
+                    scanner_status_label.config(
+                        text=f"ATTENDANCE MARKED: {current_name}",
+                        fg=GREEN
+                    )
+                else:
+                    scanner_status_label.config(
+                        text=f"ALREADY ATTENDANCE MARKED TODAY: {current_name}",
+                        fg=YELLOW
+                    )
 
         elif stable_count >= 2:
 
@@ -3264,6 +3498,9 @@ def start_scanner():
     global unknown_alerted
     global last_incident_id
     global camera_frame_count
+
+    if not has_permission(current_user_role, "scan"):
+        raise PermissionError("Access denied: scan")
 
     if camera_running:
         return
@@ -3398,71 +3635,78 @@ def start_scanner():
 
 
 # ============================================================
-# ACCOUNT CREATION WINDOW
+# ============================================================
+# ADMIN / USER ACCOUNT CREATION
 # ============================================================
 
 def create_account_window():
+    accounts = load_user_accounts()
+
+    # Admin account can only be created when no admin exists.
+    admin_exists = any(
+        account.get("role") == "ADMIN"
+        for account in accounts.values()
+    )
+
+    if admin_exists:
+        messagebox.showinfo(
+            "Admin Account",
+            "An administrator account already exists.",
+            parent=root
+        )
+        return
+
     window = tk.Toplevel(root)
-
-    window.title(
-        "Create User Account"
-    )
-
-    window.geometry(
-        "520x470"
-    )
-
-    window.configure(
-        bg=BG
-    )
-
+    window.title("AXION AI - Create Admin Account")
+    window.geometry("520x560")
+    window.configure(bg=BG)
     window.transient(root)
     window.grab_set()
 
     tk.Label(
         window,
-        text="CREATE USER ACCOUNT",
-        font=("Segoe UI", 21, "bold"),
+        text="AXION AI",
+        font=("Segoe UI", 27, "bold"),
         bg=BG,
         fg=GREEN
-    ).pack(
-        pady=(25, 5)
-    )
+    ).pack(pady=(22, 2))
 
     tk.Label(
         window,
-        text=(
-            "Create an account for application access."
-        ),
-        font=("Segoe UI", 9),
+        text="INTELLIGENT SECURITY SYSTEM",
+        font=("Segoe UI", 10, "bold"),
+        bg=BG,
+        fg=TEXT
+    ).pack(pady=(0, 5))
+
+    tk.Label(
+        window,
+        text="CREATE ADMIN ACCOUNT",
+        font=("Segoe UI", 14, "bold"),
         bg=BG,
         fg=MUTED
-    ).pack(
-        pady=(0, 20)
-    )
+    ).pack(pady=(5, 18))
 
     card = tk.Frame(
         window,
         bg=CARD,
         padx=30,
-        pady=25
+        pady=22
     )
 
     card.pack(
         fill="both",
         expand=True,
         padx=35,
-        pady=(0, 30)
+        pady=(0, 25)
     )
 
     tk.Label(
         card,
-        text="Username",
+        text="Admin Username",
         bg=CARD,
         fg=TEXT
-    ).pack(
-        anchor="w"
-    )
+    ).pack(anchor="w")
 
     username = tk.Entry(
         card,
@@ -3474,18 +3718,16 @@ def create_account_window():
 
     username.pack(
         fill="x",
-        pady=(5, 15),
+        pady=(5, 13),
         ipady=7
     )
 
     tk.Label(
         card,
-        text="Password",
+        text="Admin Password",
         bg=CARD,
         fg=TEXT
-    ).pack(
-        anchor="w"
-    )
+    ).pack(anchor="w")
 
     password = tk.Entry(
         card,
@@ -3498,7 +3740,7 @@ def create_account_window():
 
     password.pack(
         fill="x",
-        pady=(5, 15),
+        pady=(5, 13),
         ipady=7
     )
 
@@ -3507,9 +3749,7 @@ def create_account_window():
         text="Confirm Password",
         bg=CARD,
         fg=TEXT
-    ).pack(
-        anchor="w"
-    )
+    ).pack(anchor="w")
 
     confirm = tk.Entry(
         card,
@@ -3522,14 +3762,22 @@ def create_account_window():
 
     confirm.pack(
         fill="x",
-        pady=(5, 15),
+        pady=(5, 13),
         ipady=7
     )
 
-    def create():
+    def create_admin():
         user = username.get().strip()
         p1 = password.get()
         p2 = confirm.get()
+
+        if not username_valid(user):
+            messagebox.showwarning(
+                "Username",
+                "Username must contain 3-32 letters, numbers, underscore, dot or hyphen.",
+                parent=window
+            )
+            return
 
         if p1 != p2:
             messagebox.showwarning(
@@ -3539,48 +3787,266 @@ def create_account_window():
             )
             return
 
+        if not valid_password(p1):
+            messagebox.showwarning(
+                "Password",
+                "Password must contain at least 6 characters.",
+                parent=window
+            )
+            return
+
+        # Create the admin account first.
         success, message = create_user_account(
             user,
             p1,
-            "USER"
+            "ADMIN"
         )
 
-        if success:
-            messagebox.showinfo(
-                "Account Created",
-                message,
-                parent=window
-            )
-
-            window.destroy()
-
-        else:
+        if not success:
             messagebox.showwarning(
                 "Account",
                 message,
                 parent=window
             )
+            return
+
+        # Ask for the administrator's face immediately.
+        messagebox.showinfo(
+            "Admin Face Registration",
+            "Admin account created.\n\n"
+            "The camera will now open.\n"
+            "Please capture your face for password recovery.",
+            parent=window
+        )
+
+        window.destroy()
+
+        face_success = capture_user_faces(
+            user,
+            number_of_images=5
+        )
+
+        if not face_success:
+            messagebox.showwarning(
+                "Admin Face Registration",
+                "Admin account was created, but face registration was cancelled or failed.\n\n"
+                "Forgot Password face recovery will not work until the admin face is registered.",
+                parent=root
+            )
+
+            log_security_event(
+                "ADMIN_FACE_REGISTRATION_FAILED",
+                f"Administrator face registration failed: {user}"
+            )
+
+            return
+
+        count = train_face_encodings()
+
+        if count <= 0:
+            messagebox.showerror(
+                "Admin Face Registration",
+                "Face images were captured, but no face encoding could be created.",
+                parent=root
+            )
+
+            log_security_event(
+                "ADMIN_FACE_TRAINING_FAILED",
+                f"Administrator face training failed: {user}"
+            )
+
+            return
+
+        log_security_event(
+            "ADMIN_FACE_REGISTERED",
+            f"Administrator face registered: {user}"
+        )
+
+        messagebox.showinfo(
+            "AXION AI",
+            "Administrator account and face registered successfully.\n\n"
+            "You can now use Forgot Password → Face Recovery.",
+            parent=root
+        )
+
+        if "login_status" in globals():
+            login_status.config(
+                text="Admin account and recovery face registered.",
+                fg=GREEN
+            )
 
     tk.Button(
         card,
-        text="CREATE ACCOUNT",
-        command=create,
+        text="CREATE ADMIN + REGISTER FACE",
+        command=create_admin,
         bg=GREEN,
         fg="#07111d",
         font=("Segoe UI", 11, "bold"),
         relief="flat",
-        pady=10
+        pady=10,
+        cursor="hand2"
     ).pack(
         fill="x",
         pady=5
     )
 
+    tk.Label(
+        card,
+        text="Face registration is required for admin recovery.",
+        font=("Segoe UI", 9),
+        bg=CARD,
+        fg=MUTED
+    ).pack(
+        pady=(10, 0)
+    )
+
+    tk.Label(
+        card,
+        text="AES-256-GCM encrypted storage",
+        font=("Segoe UI", 9),
+        bg=CARD,
+        fg=MUTED
+    ).pack(
+        pady=(8, 0)
+    )
+
+    tk.Label(
+        card,
+        text="Powered by Jude Jacob",
+        font=("Segoe UI", 9),
+        bg=CARD,
+        fg=GREEN
+    ).pack(
+        pady=(8, 0)
+    )
 
 # ============================================================
 # ACCOUNT MANAGEMENT
 # ============================================================
 
+
+def create_role_account_window():
+    if not has_permission(current_user_role, "manage_accounts"):
+        raise PermissionError("Access denied: manage_accounts")
+
+    dialog = tk.Toplevel(root)
+    dialog.title("Create Role Account")
+    dialog.geometry("460x480")
+    dialog.configure(bg=BG)
+    dialog.resizable(False, False)
+
+    tk.Label(
+        dialog,
+        text="CREATE SECURITY ACCOUNT",
+        font=("Segoe UI", 17, "bold"),
+        bg=BG,
+        fg=GREEN
+    ).pack(pady=20)
+
+    def add_field(label, hidden=False):
+        tk.Label(
+            dialog,
+            text=label,
+            bg=BG,
+            fg=TEXT
+        ).pack(pady=(8, 3))
+
+        entry = tk.Entry(
+            dialog,
+            show="*" if hidden else "",
+            width=34,
+            bg=CARD,
+            fg=TEXT,
+            insertbackground=TEXT
+        )
+        entry.pack()
+        return entry
+
+    username_input = add_field("Username")
+    password_input = add_field("Password", True)
+    confirm_input = add_field("Confirm Password", True)
+
+    tk.Label(
+        dialog,
+        text="Account Role",
+        bg=BG,
+        fg=TEXT
+    ).pack(pady=(12, 4))
+
+    role_var = tk.StringVar(value="VIEWER")
+
+    role_menu = tk.OptionMenu(
+        dialog,
+        role_var,
+        "SECURITY_OFFICER",
+        "VIEWER"
+    )
+    role_menu.pack()
+
+    status = tk.Label(
+        dialog,
+        text="",
+        bg=BG,
+        fg=RED,
+        wraplength=400
+    )
+    status.pack(pady=12)
+
+    def submit():
+        if not has_permission(current_user_role, "manage_accounts"):
+            status.config(text="Access denied.", fg=RED)
+            return
+
+        username = username_input.get().strip()
+        password = password_input.get()
+        confirm = confirm_input.get()
+        role = role_var.get()
+
+        if password != confirm:
+            status.config(
+                text="Passwords do not match.",
+                fg=RED
+            )
+            return
+
+        if role not in {"SECURITY_OFFICER", "VIEWER"}:
+            status.config(
+                text="Invalid role selected.",
+                fg=RED
+            )
+            return
+
+        success, message = create_user_account(
+            username,
+            password,
+            role=role
+        )
+
+        if not success:
+            status.config(text=message, fg=RED)
+            return
+
+        messagebox.showinfo(
+            "Account Created",
+            f"{role} account created successfully.",
+            parent=dialog
+        )
+        dialog.destroy()
+
+    tk.Button(
+        dialog,
+        text="CREATE ACCOUNT",
+        command=submit,
+        bg=GREEN,
+        fg="#07111d",
+        padx=20,
+        pady=8
+    ).pack(pady=8)
+
 def manage_accounts():
+    if not has_permission(current_user_role, "manage_accounts"):
+        raise PermissionError("Access denied: manage_accounts")
+
     accounts = load_user_accounts()
 
     window = tk.Toplevel(root)
@@ -3686,7 +4152,7 @@ def manage_accounts():
     tk.Button(
         buttons,
         text="CREATE ACCOUNT",
-        command=create_account_window,
+        command=create_role_account_window,
         bg=GREEN,
         fg="#07111d",
         relief="flat",
@@ -3746,67 +4212,208 @@ def logout():
     current_user = None
     current_user_role = None
 
-    show_login()
+    show_role_selection_screen()
 
 
 def show_dashboard():
     clear_root()
 
-    root.title(
-        APP_TITLE
+    root.title(APP_TITLE)
+    root.configure(bg=BG)
+    root.resizable(True, True)
+
+    # Start maximized
+    try:
+        root.state("zoomed")
+    except Exception:
+        root.geometry("1100x850")
+
+    # ========================================================
+    # FULLSCREEN / WINDOW CONTROLS
+    # ========================================================
+
+    topbar = tk.Frame(
+        root,
+        bg=BG
+    )
+    topbar.pack(
+        fill="x",
+        padx=20,
+        pady=(12, 5)
     )
 
-    root.geometry(
-        "820x820"
+    tk.Label(
+        topbar,
+        text="AI SECURITY",
+        font=("Segoe UI", 24, "bold"),
+        bg=BG,
+        fg=GREEN
+    ).pack(
+        side="left"
     )
 
-    root.configure(
+    tk.Button(
+        topbar,
+        text="FULL SCREEN",
+        command=lambda: root.state("zoomed"),
+        bg=CARD2,
+        fg=GREEN,
+        activebackground=CARD,
+        activeforeground=GREEN,
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        cursor="hand2"
+    ).pack(
+        side="right",
+        padx=4
+    )
+
+    tk.Button(
+        topbar,
+        text="NORMAL",
+        command=lambda: root.state("normal"),
+        bg=CARD2,
+        fg=TEXT,
+        activebackground=CARD,
+        activeforeground=TEXT,
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        cursor="hand2"
+    ).pack(
+        side="right",
+        padx=4
+    )
+
+    # ========================================================
+    # SCROLLABLE DASHBOARD
+    # ========================================================
+
+    outer = tk.Frame(
+        root,
+        bg=BG
+    )
+    outer.pack(
+        fill="both",
+        expand=True,
+        padx=15,
+        pady=5
+    )
+
+    canvas = tk.Canvas(
+        outer,
+        bg=BG,
+        highlightthickness=0,
+        bd=0
+    )
+
+    scrollbar = tk.Scrollbar(
+        outer,
+        orient="vertical",
+        command=canvas.yview
+    )
+
+    canvas.configure(
+        yscrollcommand=scrollbar.set
+    )
+
+    scrollbar.pack(
+        side="right",
+        fill="y"
+    )
+
+    canvas.pack(
+        side="left",
+        fill="both",
+        expand=True
+    )
+
+    content = tk.Frame(
+        canvas,
         bg=BG
     )
 
-    root.resizable(
-        False,
-        False
+    canvas_window = canvas.create_window(
+        (0, 0),
+        window=content,
+        anchor="nw"
     )
 
+    def update_scroll_region(event=None):
+        canvas.configure(
+            scrollregion=canvas.bbox("all")
+        )
+
+    def resize_content(event):
+        canvas.itemconfig(
+            canvas_window,
+            width=event.width
+        )
+
+    content.bind(
+        "<Configure>",
+        update_scroll_region
+    )
+
+    canvas.bind(
+        "<Configure>",
+        resize_content
+    )
+
+    def mousewheel(event):
+        canvas.yview_scroll(
+            int(-1 * (event.delta / 120)),
+            "units"
+        )
+
+    canvas.bind_all(
+        "<MouseWheel>",
+        mousewheel
+    )
+
+    # ========================================================
+    # HEADER
+    # ========================================================
+
     header = tk.Frame(
-        root,
+        content,
         bg=BG
     )
 
     header.pack(
         fill="x",
-        padx=30,
-        pady=(22, 8)
+        padx=35,
+        pady=(15, 10)
     )
 
     tk.Label(
         header,
         text="AI SECURITY",
-        font=("Segoe UI", 28, "bold"),
+        font=("Segoe UI", 30, "bold"),
         bg=BG,
         fg=GREEN
     ).pack()
 
     tk.Label(
         header,
-        text=(
-            "FACE RECOGNITION "
-            "& SECURITY SYSTEM"
-        ),
-        font=("Segoe UI", 12),
+        text="FACE RECOGNITION & SECURITY SYSTEM",
+        font=("Segoe UI", 13),
         bg=BG,
         fg=MUTED
     ).pack()
 
-    session_text = (
-        f"Logged in as: "
-        f"{current_user or 'ADMIN'}"
+    tk.Label(
+        header,
+        text="Developed by Jude Jacob",
+        font=("Segoe UI", 9, "bold"),
+        bg=BG,
+        fg=GREEN
+    ).pack(
+        pady=(3, 2)
     )
 
     tk.Label(
         header,
-        text=session_text,
+        text=f"Logged in as: {current_user or 'ADMIN'}",
         font=("Segoe UI", 10, "bold"),
         bg=BG,
         fg=YELLOW
@@ -3814,35 +4421,35 @@ def show_dashboard():
         pady=5
     )
 
+    # ========================================================
+    # MAIN CARD
+    # ========================================================
+
     card = tk.Frame(
-        root,
+        content,
         bg=CARD,
-        padx=25,
-        pady=22
+        padx=30,
+        pady=25
     )
 
     card.pack(
-        fill="both",
-        expand=True,
-        padx=30,
-        pady=12
+        fill="x",
+        padx=35,
+        pady=15
     )
 
     global dashboard_user_count_label
 
     dashboard_user_count_label = tk.Label(
         card,
-        text=(
-            f"Registered Face Users: "
-            f"{len(get_users())}"
-        ),
-        font=("Segoe UI", 15, "bold"),
+        text=f"Registered Face Users: {len(get_users())}",
+        font=("Segoe UI", 16, "bold"),
         bg=CARD,
         fg=TEXT
     )
 
     dashboard_user_count_label.pack(
-        pady=(0, 7)
+        pady=(0, 8)
     )
 
     tk.Label(
@@ -3852,15 +4459,19 @@ def show_dashboard():
         bg=CARD,
         fg=GREEN
     ).pack(
-        pady=(0, 12)
+        pady=(0, 15)
     )
+
+    # ========================================================
+    # BUTTON CREATOR
+    # ========================================================
 
     def make_button(
         text,
         command,
         color=BLUE
     ):
-        return tk.Button(
+        button = tk.Button(
             card,
             text=text,
             command=command,
@@ -3870,81 +4481,76 @@ def show_dashboard():
             activeforeground=WHITE,
             font=("Segoe UI", 10, "bold"),
             relief="flat",
-            pady=9,
+            pady=11,
             cursor="hand2"
         )
 
-    make_button(
-        "START FACE SCANNER",
-        start_scanner,
-        GREEN
-    ).pack(
-        fill="x",
-        pady=4
-    )
+        button.pack(
+            fill="x",
+            pady=5
+        )
 
-    make_button(
-        "REGISTER FACE USER",
-        register_user,
-        BLUE
-    ).pack(
-        fill="x",
-        pady=4
-    )
+        return button
 
-    make_button(
-        "DELETE FACE USER",
-        delete_user,
-        RED
-    ).pack(
-        fill="x",
-        pady=4
-    )
+    # ========================================================
+    # SECURITY FEATURES
+    # ========================================================
 
-    make_button(
-        "VIEW USER PROFILES",
-        view_user_profiles,
-        BLUE
-    ).pack(
-        fill="x",
-        pady=4
-    )
+    if has_permission(current_user_role, "scan"):
+        make_button(
+            "START FACE SCANNER",
+            start_scanner,
+            GREEN
+        )
 
-    make_button(
-        "VIEW ATTENDANCE",
-        view_attendance,
-        BLUE
-    ).pack(
-        fill="x",
-        pady=4
-    )
+    if has_permission(current_user_role, "register_face"):
+        make_button(
+            "REGISTER FACE USER",
+            register_user,
+            BLUE
+        )
 
-    make_button(
-        "VIEW SECURITY EVENTS",
-        view_security_log,
-        YELLOW
-    ).pack(
-        fill="x",
-        pady=4
-    )
+    if has_permission(current_user_role, "delete_face"):
+        make_button(
+            "DELETE FACE USER",
+            delete_user,
+            RED
+        )
 
-    make_button(
-        "VIEW UNKNOWN FACE INCIDENTS",
-        view_unknown_incidents,
-        RED
-    ).pack(
-        fill="x",
-        pady=4
-    )
+    if has_permission(current_user_role, "view_profiles"):
+        make_button(
+            "VIEW USER PROFILES",
+            view_user_profiles,
+            BLUE
+        )
 
-    make_button(
-        "USER ACCOUNT MANAGEMENT",
-        manage_accounts,
-        BLUE
-    ).pack(
-        fill="x",
-        pady=4
-    )
+    if has_permission(current_user_role, "view_attendance"):
+        make_button(
+            "VIEW ATTENDANCE",
+            view_attendance,
+            BLUE
+        )
+
+    if has_permission(current_user_role, "view_events"):
+        make_button(
+            "VIEW SECURITY EVENTS",
+            view_security_log,
+            YELLOW
+        )
+
+    if has_permission(current_user_role, "view_incidents"):
+        make_button(
+            "VIEW UNKNOWN FACE INCIDENTS",
+            view_unknown_incidents,
+            RED
+        )
+
+    if has_permission(current_user_role, "manage_accounts"):
+        make_button(
+            "USER ACCOUNT MANAGEMENT",
+            manage_accounts,
+            BLUE
+        )
 
     if (
         current_user
@@ -3956,167 +4562,67 @@ def show_dashboard():
                 current_user
             ),
             BLUE
-        ).pack(
-            fill="x",
-            pady=4
         )
+
+    # ========================================================
+    # SESSION CONTROLS
+    # ========================================================
 
     make_button(
         "LOGOUT",
         logout,
         YELLOW
-    ).pack(
-        fill="x",
-        pady=(12, 4)
     )
 
     make_button(
         "EXIT",
         root.destroy,
         RED
-    ).pack(
-        fill="x",
-        pady=4
     )
 
+    tk.Label(
+        content,
+        text="AES-256-GCM • FACE RECOGNITION • LIVENESS • SECURITY MONITORING",
+        font=("Segoe UI", 9),
+        bg=BG,
+        fg=MUTED
+    ).pack(
+        pady=(5, 25)
+    )
 
+# ============================================================
 # ============================================================
 # ADMIN LOGIN
 # ============================================================
 
+def admin_exists():
+    accounts = load_user_accounts()
+
+    return any(
+        account.get("role") == "ADMIN"
+        for account in accounts.values()
+    )
+
+
 def admin_login():
-    global admin_failed_attempts
-    global admin_locked_until
-    global admin_progressive_level
     global current_user
     global current_user_role
 
-    now = time.time()
-
-    if now < admin_locked_until:
-
-        remaining = int(
-            admin_locked_until - now
-        ) + 1
-
-        login_status.config(
-            text=(
-                f"ADMIN LOCKED - "
-                f"{remaining} seconds remaining"
-            ),
-            fg=RED
-        )
-
-        root.after(
-            1000,
-            admin_login
-        )
-
-        return
-
-    password = password_entry.get()
-
-    password_entry.delete(
-        0,
-        "end"
-    )
-
-    if (
-        hash_password(password)
-        == ADMIN_PASSWORD_HASH
-    ):
-
-        admin_failed_attempts = 0
-        admin_locked_until = 0
-        admin_progressive_level = 0
-
-        current_user = None
-        current_user_role = "ADMIN"
-
-        log_security_event(
-            "ADMIN_LOGIN_SUCCESS",
-            "Admin authentication successful"
-        )
-
-        show_dashboard()
-
-        return
-
-    admin_failed_attempts += 1
-
-    log_security_event(
-        "ADMIN_LOGIN_FAILED",
-        (
-            f"Attempt: "
-            f"{admin_failed_attempts}/"
-            f"{MAX_LOGIN_ATTEMPTS}"
-        )
-    )
-
-    if (
-        admin_failed_attempts
-        >= MAX_LOGIN_ATTEMPTS
-    ):
-
-        admin_progressive_level += 1
-
-        level = admin_progressive_level
-
-        if level == 1:
-            lockout = 5 * 60
-        elif level == 2:
-            lockout = 15 * 60
-        elif level == 3:
-            lockout = 30 * 60
-        else:
-            lockout = MAX_LOCKOUT_SECONDS
-
-        admin_locked_until = (
-            time.time()
-            + lockout
-        )
-
-        admin_failed_attempts = 0
-
-        log_security_event(
-            "ADMIN_LOGIN_LOCKOUT",
-            (
-                f"Level: {level} | "
-                f"Lockout: {lockout} seconds"
+    # FULL APPLICATION LOCK ENFORCEMENT
+    try:
+        if is_full_app_locked(SECURE_DIR, read_encrypted_file):
+            login_status.config(
+                text="APPLICATION LOCKED. Use Admin Face Recovery.",
+                fg=RED
             )
-        )
-
+            return
+    except FullAppLockError:
         login_status.config(
-            text=(
-                f"ADMIN LOCKED - "
-                f"{lockout // 60} minutes"
-            ),
+            text="Cannot verify application lock. Access denied.",
             fg=RED
         )
+        return
 
-    else:
-
-        remaining = (
-            MAX_LOGIN_ATTEMPTS
-            - admin_failed_attempts
-        )
-
-        login_status.config(
-            text=(
-                f"Wrong password. "
-                f"{remaining} attempt(s) remaining."
-            ),
-            fg=RED
-        )
-
-
-# ============================================================
-# USER LOGIN
-# ============================================================
-
-def user_login():
-    global current_user
-    global current_user_role
 
     username = username_entry.get().strip()
     password = password_entry.get()
@@ -4128,7 +4634,7 @@ def user_login():
 
     if not username or not password:
         login_status.config(
-            text="Enter username and password.",
+            text="Enter admin username and password.",
             fg=RED
         )
         return
@@ -4138,29 +4644,81 @@ def user_login():
         password
     )
 
-    if success:
+    if not success:
 
-        current_user = result.get(
-            "username",
-            username
+        accounts = load_user_accounts()
+        account = accounts.get(
+            username.strip().lower()
         )
 
-        current_user_role = result.get(
-            "role",
-            "USER"
-        )
+        # ====================================================
+        # ADMIN SECURITY: WRONG PASSWORD = FULL APP LOCK
+        # ====================================================
+
+        if (
+            account
+            and account.get("role") == "ADMIN"
+        ):
+            lock_path = os.path.join(
+                SECURE_DIR,
+                "full_app_lock.enc"
+            )
+
+            lock_data = pickle.dumps(
+                {
+                    "locked": True,
+                    "reason": "Administrator authentication failed.",
+                    "username": username.strip().lower(),
+                    "locked_at": datetime.now().strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                },
+                protocol=pickle.HIGHEST_PROTOCOL
+            )
+
+            write_encrypted_file(
+                lock_path,
+                lock_data
+            )
+
+            log_security_event(
+                "FULL_APP_LOCK_ACTIVATED",
+                (
+                    f"Administrator login failed | "
+                    f"Full application locked | "
+                    f"Username: {username}"
+                )
+            )
+
+            login_status.config(
+                text=(
+                    "🔒 APPLICATION LOCKED\n\n"
+                    "Administrator authentication failed.\n"
+                    "Use FORGOT PASSWORD? to unlock with\n"
+                    "Admin Face + Liveness verification."
+                ),
+                fg=RED
+            )
+
+            messagebox.showwarning(
+                "APPLICATION LOCKED",
+                (
+                    "The entire application has been locked.\n\n"
+                    "Administrator Face + Liveness verification "
+                    "is required to unlock the application."
+                ),
+                parent=root
+            )
+
+            return
+
+        # ====================================================
+        # NORMAL USER / UNKNOWN ACCOUNT
+        # Existing protection remains unchanged.
+        # ====================================================
 
         log_security_event(
-            "USER_LOGIN_SUCCESS",
-            f"Username: {current_user}"
-        )
-
-        show_dashboard()
-
-    else:
-
-        log_security_event(
-            "USER_LOGIN_FAILED",
+            "ADMIN_LOGIN_FAILED",
             f"Username: {username}"
         )
 
@@ -4169,69 +4727,62 @@ def user_login():
             fg=RED
         )
 
+        return
 
-# ============================================================
-# LOGIN MODE SWITCH
-# ============================================================
+    # MULTI-ROLE LOGIN
+    role = result.get("role")
 
-login_mode = "ADMIN"
-
-
-def switch_login_mode():
-    global login_mode
-
-    if login_mode == "ADMIN":
-        login_mode = "USER"
-
-        username_entry.pack(
-            fill="x",
-            pady=(5, 10),
-            ipady=8,
-            before=password_entry
+    if role not in {"ADMIN", "SECURITY_OFFICER", "VIEWER"}:
+        log_security_event(
+            "ROLE_LOGIN_DENIED",
+            f"Unauthorized dashboard role for: {username}"
         )
-
-        mode_button.config(
-            text="SWITCH TO ADMIN LOGIN"
+        login_status.config(
+            text="This account has no dashboard access.",
+            fg=RED
         )
+        return
 
-        title_label.config(
-            text="USER LOGIN"
+    if role != selected_login_role:
+        log_security_event(
+            "ROLE_LOGIN_DENIED",
+            f"Selected portal mismatch for: {username}"
         )
-
-    else:
-        login_mode = "ADMIN"
-
-        username_entry.pack_forget()
-
-        mode_button.config(
-            text="SWITCH TO USER LOGIN"
+        login_status.config(
+            text="Account role does not match selected login portal.",
+            fg=RED
         )
+        return
 
-        title_label.config(
-            text="ADMIN LOGIN"
-        )
+    current_user = result.get("username", username)
+    current_user_role = role
 
+    log_security_event(
+        "ROLE_LOGIN_SUCCESS",
+        f"Login successful: {current_user} | Role: {role}"
+    )
 
-def perform_login():
-    if login_mode == "ADMIN":
-        admin_login()
-    else:
-        user_login()
-
+    show_dashboard()
 
 # ============================================================
 # LOGIN SCREEN
 # ============================================================
 
-def show_login():
+def show_login(role):
+    global selected_login_role
+
+    if role not in {"ADMIN", "SECURITY_OFFICER", "VIEWER"}:
+        raise ValueError("Invalid login role")
+
+    selected_login_role = role
     clear_root()
 
     root.title(
-        APP_TITLE + " - Login"
+        APP_TITLE + " - " + role.replace("_", " ") + " Login"
     )
 
     root.geometry(
-        "540x600"
+        "560x650"
     )
 
     root.configure(
@@ -4259,32 +4810,37 @@ def show_login():
 
     tk.Label(
         card,
-        text="AI SECURITY",
-        font=("Segoe UI", 27, "bold"),
+        text="AXION AI",
+        font=("Segoe UI", 29, "bold"),
         bg=CARD,
         fg=GREEN
     ).pack(
-        pady=(0, 5)
+        pady=(5, 2)
     )
 
-    global title_label
-
-    title_label = tk.Label(
+    tk.Label(
         card,
-        text="ADMIN LOGIN",
-        font=("Segoe UI", 13, "bold"),
+        text="INTELLIGENT SECURITY SYSTEM",
+        font=("Segoe UI", 10, "bold"),
         bg=CARD,
         fg=TEXT
+    ).pack(
+        pady=(0, 8)
     )
 
-    title_label.pack(
-        pady=(0, 22)
+    tk.Label(
+        card,
+        text=role.replace("_", " ") + " LOGIN",
+        font=("Segoe UI", 14, "bold"),
+        bg=CARD,
+        fg=MUTED
+    ).pack(
+        pady=(0, 25)
     )
 
     global username_entry
     global password_entry
     global login_status
-    global mode_button
 
     tk.Label(
         card,
@@ -4305,13 +4861,11 @@ def show_login():
         relief="flat"
     )
 
-    # Hidden in admin mode.
-    if login_mode == "USER":
-        username_entry.pack(
-            fill="x",
-            pady=(5, 10),
-            ipady=8
-        )
+    username_entry.pack(
+        fill="x",
+        pady=(5, 15),
+        ipady=9
+    )
 
     tk.Label(
         card,
@@ -4335,27 +4889,43 @@ def show_login():
 
     password_entry.pack(
         fill="x",
-        pady=(5, 15),
-        ipady=8
+        pady=(5, 18),
+        ipady=9
     )
 
     password_entry.bind(
         "<Return>",
-        lambda event: perform_login()
+        lambda event: admin_login()
     )
 
     tk.Button(
         card,
-        text="LOGIN",
-        command=perform_login,
+        text=role.replace("_", " ") + " LOGIN",
+        command=admin_login,
         bg=GREEN,
         fg="#07111d",
         font=("Segoe UI", 11, "bold"),
         relief="flat",
-        pady=10,
+        pady=11,
         cursor="hand2"
     ).pack(
         fill="x"
+    )
+
+    if role == "ADMIN":
+        tk.Button(
+        card,
+        text="FORGOT PASSWORD?",
+        command=admin_face_password_recovery,
+        bg=CARD2,
+        fg=GREEN,
+        font=("Segoe UI", 10, "bold"),
+        relief="flat",
+        pady=9,
+        cursor="hand2"
+    ).pack(
+        fill="x",
+        pady=(8, 0)
     )
 
     login_status = tk.Label(
@@ -4370,92 +4940,95 @@ def show_login():
         pady=12
     )
 
-    mode_button = tk.Button(
-        card,
-        text=(
-            "SWITCH TO ADMIN LOGIN"
-            if login_mode == "USER"
-            else "SWITCH TO USER LOGIN"
-        ),
-        command=switch_login_mode,
-        bg=CARD2,
-        fg=TEXT,
-        font=("Segoe UI", 9, "bold"),
-        relief="flat",
-        pady=8
-    )
+    # First installation only:
+    # Show admin account creation when no administrator exists.
+    if role == "ADMIN" and not admin_exists():
 
-    mode_button.pack(
-        fill="x",
-        pady=4
-    )
+        tk.Button(
+            card,
+            text="CREATE ADMIN ACCOUNT",
+            command=create_account_window,
+            bg=BLUE,
+            fg=WHITE,
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            pady=10,
+            cursor="hand2"
+        ).pack(
+            fill="x",
+            pady=5
+        )
 
-    tk.Button(
+        tk.Label(
+            card,
+            text=(
+                "First-time setup: create your administrator account."
+            ),
+            font=("Segoe UI", 9),
+            bg=CARD,
+            fg=MUTED
+        ).pack(
+            pady=(8, 5)
+        )
+
+    elif role == "ADMIN":
+
+        tk.Label(
+            card,
+            text="Administrator account configured.",
+            font=("Segoe UI", 9),
+            bg=CARD,
+            fg=MUTED
+        ).pack(
+            pady=(12, 5)
+        )
+
+    tk.Frame(
         card,
-        text="CREATE NEW USER ACCOUNT",
-        command=create_account_window,
-        bg=BLUE,
-        fg=WHITE,
-        font=("Segoe UI", 10, "bold"),
-        relief="flat",
-        pady=9
+        height=1,
+        bg=CARD2
     ).pack(
         fill="x",
-        pady=8
+        pady=(15, 12)
     )
 
     tk.Label(
         card,
-        text=(
-            "AES-256-GCM encrypted storage\n"
-            "Basic blink-based liveness protection"
-        ),
+        text="AES-256-GCM encrypted storage",
+        font=("Segoe UI", 9),
+        bg=CARD,
+        fg=MUTED
+    ).pack()
+
+    tk.Label(
+        card,
+        text="Liveness protection • Security monitoring",
         font=("Segoe UI", 9),
         bg=CARD,
         fg=MUTED
     ).pack(
-        pady=10
+        pady=(2, 8)
     )
 
+    tk.Label(
+        card,
+        text="Powered by Jude Jacob",
+        font=("Segoe UI", 9, "bold"),
+        bg=CARD,
+        fg=GREEN
+    ).pack(
+        pady=(5, 0)
+    )
 
-# ============================================================
-# LEGACY MIGRATION
-# ============================================================
-
-def encrypt_plain_file(
-    plain_path,
-    encrypted_path
-):
-    try:
-        with open(
-            plain_path,
-            "rb"
-        ) as file:
-            data = file.read()
-
-        write_encrypted_file(
-            encrypted_path,
-            data
-        )
-
-        if read_encrypted_file(
-            encrypted_path
-        ) != data:
-            raise ValueError(
-                "Encryption verification failed."
-            )
-
-        os.remove(
-            plain_path
-        )
-
-    except Exception as error:
-        print(
-            "Migration error:",
-            error
-        )
-
-
+    tk.Button(
+        card,
+        text="BACK TO ROLE SELECTION",
+        command=show_role_selection_screen,
+        bg=CARD2,
+        fg=WHITE,
+        relief="flat",
+        pady=8
+    ).pack(fill="x", pady=5)
 def migrate_existing_data():
 
     migrate = [
@@ -4650,6 +5223,930 @@ def migrate_existing_data():
 # MAIN
 # ============================================================
 
+# ============================================================
+# ADMIN PASSWORD RECOVERY
+# ============================================================
+
+
+
+def admin_face_password_recovery():
+    accounts = load_user_accounts()
+
+    admin_accounts = {
+        key: account
+        for key, account in accounts.items()
+        if account.get("role") == "ADMIN"
+    }
+
+    if not admin_accounts:
+        messagebox.showerror(
+            "Password Recovery",
+            "No administrator account exists.",
+            parent=root
+        )
+        return
+
+    recovery = tk.Toplevel(root)
+    recovery.title("Admin Password Recovery")
+    recovery.geometry("560x700")
+    recovery.configure(bg=BG)
+    recovery.resizable(False, False)
+    recovery.transient(root)
+    recovery.grab_set()
+
+    tk.Label(
+        recovery,
+        text="ADMIN PASSWORD RECOVERY",
+        font=("Segoe UI", 20, "bold"),
+        bg=BG,
+        fg=GREEN
+    ).pack(pady=(25, 8))
+
+    tk.Label(
+        recovery,
+        text="Face + Blink verification required",
+        font=("Segoe UI", 10),
+        bg=BG,
+        fg=MUTED
+    ).pack(pady=(0, 18))
+
+    card = tk.Frame(
+        recovery,
+        bg=CARD,
+        padx=25,
+        pady=25
+    )
+
+    card.pack(
+        fill="both",
+        expand=True,
+        padx=30,
+        pady=(0, 30)
+    )
+
+    tk.Label(
+        card,
+        text="Admin Username",
+        font=("Segoe UI", 10),
+        bg=CARD,
+        fg=MUTED
+    ).pack(anchor="w")
+
+    admin_entry = tk.Entry(
+        card,
+        font=("Segoe UI", 12),
+        bg=CARD2,
+        fg=WHITE,
+        insertbackground=WHITE,
+        relief="flat"
+    )
+
+    admin_entry.pack(
+        fill="x",
+        pady=(5, 15),
+        ipady=8
+    )
+
+    status = tk.Label(
+        card,
+        text="Enter administrator username.",
+        font=("Segoe UI", 10, "bold"),
+        bg=CARD,
+        fg=YELLOW,
+        wraplength=430
+    )
+
+    status.pack(pady=12)
+
+    verified_admin = {
+        "username": None
+    }
+
+    verification_running = {
+        "value": False
+    }
+
+    def fail_recovery(username, frame=None, reason="Face verification failed"):
+        # FULL APP LOCK
+        try:
+            lock_path = os.path.join(
+                SECURE_DIR,
+                "full_app_lock.enc"
+            )
+
+            lock_data = pickle.dumps(
+                {
+                    "locked": True,
+                    "reason": reason,
+                    "username": username,
+                    "locked_at": datetime.now().strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                },
+                protocol=pickle.HIGHEST_PROTOCOL
+            )
+
+            write_encrypted_file(
+                lock_path,
+                lock_data
+            )
+
+            log_security_event(
+                "FULL_APP_LOCK_ACTIVATED",
+                (
+                    f"Full application locked | "
+                    f"Administrator: {username} | "
+                    f"Reason: {reason}"
+                )
+            )
+
+        except Exception as error:
+            print(
+                "Full app lock error:",
+                error
+            )
+
+        try:
+            if frame is not None:
+                incident_id = create_unknown_incident(frame)
+
+                if incident_id:
+                    log_security_event(
+                        "ADMIN_RECOVERY_UNKNOWN_FACE",
+                        (
+                            f"Administrator recovery failed: {username} | "
+                            f"Reason: {reason} | "
+                            f"Incident ID: {incident_id}"
+                        )
+                    )
+                else:
+                    log_security_event(
+                        "ADMIN_RECOVERY_UNKNOWN_FACE",
+                        (
+                            f"Administrator recovery failed: {username} | "
+                            f"Reason: {reason}"
+                        )
+                    )
+            else:
+                log_security_event(
+                    "ADMIN_RECOVERY_FAILED",
+                    (
+                        f"Administrator recovery failed: {username} | "
+                        f"Reason: {reason}"
+                    )
+                )
+
+            current_accounts = load_user_accounts()
+
+            if username in current_accounts:
+                current_accounts[username]["failed_attempts"] = (
+                    current_accounts[username].get(
+                        "failed_attempts",
+                        0
+                    ) + 1
+                )
+
+                # Strong recovery lock.
+                # Account cannot reset password until successful
+                # administrator verification is completed.
+                current_accounts[username]["locked_until"] = (
+                    time.time() + (24 * 60 * 60)
+                )
+
+                current_accounts[username]["recovery_locked"] = True
+
+                save_user_accounts(
+                    current_accounts
+                )
+
+                log_security_event(
+                    "ADMIN_RECOVERY_LOCKED",
+                    (
+                        f"Administrator recovery locked: {username}"
+                    )
+                )
+
+        except Exception as error:
+            print(
+                "Recovery failure handling error:",
+                error
+            )
+
+    def verify_identity():
+        username = admin_entry.get().strip().lower()
+
+        if not username:
+            status.config(
+                text="Enter administrator username.",
+                fg=RED
+            )
+            return
+
+        account = admin_accounts.get(username)
+
+        if not account:
+            status.config(
+                text="Administrator account not found.",
+                fg=RED
+            )
+
+            log_security_event(
+                "ADMIN_RECOVERY_FAILED",
+                (
+                    f"Unknown administrator recovery username: {username}"
+                )
+            )
+
+            return
+
+        # IMPORTANT:
+        # Recovery must remain available even when the full
+        # application is locked. Successful admin face + liveness
+        # verification is the recovery mechanism.
+
+        if account.get("recovery_locked"):
+            status.config(
+                text=(
+                    "APPLICATION LOCKED\n\n"
+                    "Admin face + blink verification required."
+                ),
+                fg=YELLOW
+            )
+
+        verification_running["value"] = True
+
+        status.config(
+            text="Opening camera...",
+            fg=YELLOW
+        )
+
+        recovery.update()
+
+        cap = open_camera()
+
+        if cap is None:
+            verification_running["value"] = False
+
+            status.config(
+                text="Camera could not be opened.",
+                fg=RED
+            )
+
+            return
+
+        reset_liveness()
+
+        verified = False
+        failed = False
+        last_frame = None
+        started = time.time()
+
+        window_title = (
+            "ADMIN FACE VERIFICATION - "
+            "BLINK TO VERIFY | ESC = Cancel"
+        )
+
+        try:
+
+            while time.time() - started < 12:
+
+                ret, frame = cap.read()
+
+                if not ret or frame is None:
+                    continue
+
+                frame = cv2.flip(
+                    frame,
+                    1
+                )
+
+                last_frame = frame.copy()
+
+                small = cv2.resize(
+                    frame,
+                    (0, 0),
+                    fx=0.25,
+                    fy=0.25
+                )
+
+                rgb = cv2.cvtColor(
+                    small,
+                    cv2.COLOR_BGR2RGB
+                )
+
+                locations = face_recognition.face_locations(
+                    rgb,
+                    model="hog"
+                )
+
+                encodings = face_recognition.face_encodings(
+                    rgb,
+                    locations
+                )
+
+                landmarks = face_recognition.face_landmarks(
+                    rgb,
+                    locations
+                )
+
+                preview = frame.copy()
+
+                matched_admin = False
+                best_ear = None
+
+                if len(locations) == 1 and len(encodings) == 1:
+
+                    distances = []
+
+                    if known_encodings:
+                        distances = face_recognition.face_distance(
+                            known_encodings,
+                            encodings[0]
+                        )
+
+                    if known_encodings:
+
+                        admin_distances = []
+
+                        for index, known_name in enumerate(known_names):
+
+                            if known_name.lower() == username:
+
+                                distance = face_recognition.face_distance(
+                                    [known_encodings[index]],
+                                    encodings[0]
+                                )[0]
+
+                                admin_distances.append(
+                                    float(distance)
+                                )
+
+                        if admin_distances:
+
+                            best_admin_distance = min(
+                                admin_distances
+                            )
+
+                            print(
+                                f"[ADMIN FACE] User={username.upper()} "
+                                f"BestDistance={best_admin_distance:.4f} "
+                                f"Threshold={get_face_threshold():.4f}"
+                            )
+
+                            if best_admin_distance <= get_face_threshold():
+
+                                matched_admin = True
+
+                                print(
+                                    f"[ADMIN FACE] MATCHED: "
+                                    f"{username.upper()}"
+                                )
+
+                            else:
+
+                                print(
+                                    f"[ADMIN FACE] REJECTED: "
+                                    f"{username.upper()} | "
+                                    f"Distance={best_admin_distance:.4f}"
+                                )
+
+                    if landmarks:
+                        best_ear = calculate_face_ear(
+                            landmarks[0]
+                        )
+
+                # FACE DETECTION BOX
+                # Green = administrator matched
+                # Red = face detected but not administrator
+
+                if len(locations) == 1:
+
+                    face_top, face_right, face_bottom, face_left = locations[0]
+
+                    face_top = int(face_top * 4)
+                    face_right = int(face_right * 4)
+                    face_bottom = int(face_bottom * 4)
+                    face_left = int(face_left * 4)
+
+                    box_color = (0, 255, 0) if matched_admin else (0, 0, 255)
+
+                    cv2.rectangle(
+                        preview,
+                        (face_left, face_top),
+                        (face_right, face_bottom),
+                        box_color,
+                        3
+                    )
+
+                if matched_admin:
+
+                    liveness = update_liveness(
+                        best_ear
+                    )
+
+                    cv2.putText(
+                        preview,
+                        "FACE: MATCH",
+                        (15, 35),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.8,
+                        (0, 255, 0),
+                        2
+                    )
+
+                    cv2.putText(
+                        preview,
+                        f"LIVENESS: {liveness}",
+                        (15, 70),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (0, 255, 0),
+                        2
+                    )
+
+                    cv2.putText(
+                        preview,
+                        f"EAR: {best_ear:.3f}" if best_ear is not None else "EAR: --",
+                        (15, 100),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.65,
+                        (255, 255, 255),
+                        2
+                    )
+
+                    if liveness == "LIVE":
+
+                        verified = True
+
+                        # Green verification box around detected face
+                        if len(locations) == 1:
+                            top, right, bottom, left = locations[0]
+
+                            # Coordinates are from the 1/4-size image,
+                            # so scale them back to the full camera frame.
+                            scale = 4
+
+                            top = top * scale
+                            right = right * scale
+                            bottom = bottom * scale
+                            left = left * scale
+
+                            cv2.rectangle(
+                                preview,
+                                (left, top),
+                                (right, bottom),
+                                (0, 255, 0),
+                                3
+                            )
+
+                        # Verification status panel
+                        cv2.rectangle(
+                            preview,
+                            (8, 8),
+                            (632, 125),
+                            (0, 255, 0),
+                            3
+                        )
+
+                        cv2.putText(
+                            preview,
+                            "ADMIN FACE VERIFICATION",
+                            (25, 38),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.75,
+                            (0, 255, 0),
+                            2
+                        )
+
+                        cv2.putText(
+                            preview,
+                            "FACE MATCHED + LIVENESS VERIFIED",
+                            (25, 72),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.65,
+                            (0, 255, 0),
+                            2
+                        )
+
+                        cv2.putText(
+                            preview,
+                            "VERIFICATION COMPLETE",
+                            (25, 105),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.65,
+                            (255, 255, 255),
+                            2
+                        )
+
+                        cv2.imshow(
+                            window_title,
+                            preview
+                        )
+
+                        cv2.waitKey(700)
+
+                        break
+                else:
+
+                    reset_liveness()
+
+                    cv2.putText(
+                        preview,
+                        "FACE: NOT VERIFIED",
+                        (15, 35),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.8,
+                        (0, 0, 255),
+                        2
+                    )
+
+                    cv2.putText(
+                        preview,
+                        "Look directly at the camera",
+                        (15, 70),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.65,
+                        (255, 255, 255),
+                        2
+                    )
+
+                cv2.putText(
+                    preview,
+                    "Blink once to verify liveness",
+                    (15, 440),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.65,
+                    (255, 255, 255),
+                    2
+                )
+
+                cv2.imshow(
+                    window_title,
+                    preview
+                )
+
+                key = cv2.waitKey(1) & 0xFF
+
+                if key == 27:
+                    failed = True
+                    break
+
+        except Exception as error:
+
+            print(
+                "Admin face verification error:",
+                error
+            )
+
+            failed = True
+
+        finally:
+
+            cap.release()
+            cv2.destroyAllWindows()
+
+        verification_running["value"] = False
+
+        if verified:
+
+            current_accounts = load_user_accounts()
+
+            if username in current_accounts:
+                current_accounts[username][
+                    "recovery_locked"
+                ] = False
+
+                current_accounts[username][
+                    "failed_attempts"
+                ] = 0
+
+                current_accounts[username][
+                    "locked_until"
+                ] = 0
+
+                save_user_accounts(
+                    current_accounts
+                )
+
+
+            verified_admin["username"] = username
+
+            status.config(
+                text=(
+                    "✓ ADMIN FACE VERIFIED\n"
+                    "✓ LIVENESS VERIFIED\n\n"
+                    "Password reset is now available."
+                ),
+                fg=GREEN
+            )
+
+            log_security_event(
+                "ADMIN_FACE_RECOVERY_VERIFIED",
+                (
+                    f"Administrator face + liveness verified: "
+                    f"{username}"
+                )
+            )
+
+            messagebox.showinfo(
+                "Identity Verified",
+                (
+                    "Administrator identity verified successfully.\n\n"
+                    "You may now set a new password."
+                ),
+                parent=recovery
+            )
+
+            return
+
+        fail_recovery(
+            username,
+            last_frame,
+            "Face or liveness verification failed"
+        )
+
+        status.config(
+            text=(
+                "✗ ADMIN VERIFICATION FAILED\n\n"
+                "Recovery has been locked."
+            ),
+            fg=RED
+        )
+
+        messagebox.showerror(
+            "Verification Failed",
+            (
+                "Administrator face/liveness verification failed.\n\n"
+                "An encrypted security incident snapshot was created "
+                "when a camera frame was available.\n\n"
+                "Password reset is not available."
+            ),
+            parent=recovery
+        )
+
+    def reset_password():
+
+        username = verified_admin["username"]
+
+        if not username:
+
+            status.config(
+                text=(
+                    "Face + blink verification is required "
+                    "before changing the password."
+                ),
+                fg=RED
+            )
+
+            return
+
+        reset_window = tk.Toplevel(
+            recovery
+        )
+
+        reset_window.title(
+            "Set New Admin Password"
+        )
+
+        reset_window.geometry(
+            "460x360"
+        )
+
+        reset_window.configure(
+            bg=BG
+        )
+
+        reset_window.transient(
+            recovery
+        )
+
+        reset_window.grab_set()
+
+        tk.Label(
+            reset_window,
+            text="SET NEW ADMIN PASSWORD",
+            font=("Segoe UI", 17, "bold"),
+            bg=BG,
+            fg=GREEN
+        ).pack(
+            pady=(25, 20)
+        )
+
+        form = tk.Frame(
+            reset_window,
+            bg=CARD,
+            padx=25,
+            pady=25
+        )
+
+        form.pack(
+            fill="both",
+            expand=True,
+            padx=30,
+            pady=(0, 25)
+        )
+
+        tk.Label(
+            form,
+            text="New Password",
+            bg=CARD,
+            fg=MUTED
+        ).pack(
+            anchor="w"
+        )
+
+        new_password = tk.Entry(
+            form,
+            show="*",
+            bg=CARD2,
+            fg=WHITE,
+            insertbackground=WHITE,
+            relief="flat"
+        )
+
+        new_password.pack(
+            fill="x",
+            pady=(5, 12),
+            ipady=7
+        )
+
+        tk.Label(
+            form,
+            text="Confirm Password",
+            bg=CARD,
+            fg=MUTED
+        ).pack(
+            anchor="w"
+        )
+
+        confirm_password = tk.Entry(
+            form,
+            show="*",
+            bg=CARD2,
+            fg=WHITE,
+            insertbackground=WHITE,
+            relief="flat"
+        )
+
+        confirm_password.pack(
+            fill="x",
+            pady=(5, 15),
+            ipady=7
+        )
+
+        def save_new_password():
+
+            p1 = new_password.get()
+            p2 = confirm_password.get()
+
+            if not valid_password(p1):
+
+                messagebox.showwarning(
+                    "Password",
+                    "Password must contain at least 6 characters.",
+                    parent=reset_window
+                )
+
+                return
+
+            if p1 != p2:
+
+                messagebox.showwarning(
+                    "Password",
+                    "Passwords do not match.",
+                    parent=reset_window
+                )
+
+                return
+
+            current_accounts = load_user_accounts()
+
+            if username not in current_accounts:
+
+                messagebox.showerror(
+                    "Recovery Error",
+                    "Administrator account no longer exists.",
+                    parent=reset_window
+                )
+
+                return
+
+            # Recovery must be unlocked by successful
+            # administrator face + liveness verification.
+            if current_accounts[username].get("recovery_locked", False):
+
+                messagebox.showerror(
+                    "Recovery Locked",
+                    "Password reset is locked.`n`n"
+                    "Administrator face + blink verification is required.",
+                    parent=reset_window
+                )
+
+                return
+            # Password can only be changed after successful
+            # face + liveness verification.
+            current_accounts[username][
+                "password_hash"
+            ] = hash_password(p1)
+
+            current_accounts[username][
+                "failed_attempts"
+            ] = 0
+
+            current_accounts[username][
+                "locked_until"
+            ] = 0
+
+            current_accounts[username][
+                "lock_level"
+            ] = 0
+
+            current_accounts[username][
+                "recovery_locked"
+            ] = False
+
+            save_user_accounts(
+                current_accounts
+            )
+
+            log_security_event(
+                "ADMIN_PASSWORD_RESET",
+                (
+                    f"Administrator password reset: "
+                    f"{username}"
+                )
+            )
+
+            release_full_app_lock()
+
+            messagebox.showinfo(
+                "Recovery Complete",
+                "Administrator password has been changed successfully.",
+                parent=reset_window
+            )
+
+            reset_window.destroy()
+            recovery.destroy()
+
+        tk.Button(
+            form,
+            text="SAVE NEW PASSWORD",
+            command=save_new_password,
+            bg=GREEN,
+            fg="#07111d",
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            pady=10,
+            cursor="hand2"
+        ).pack(
+            fill="x"
+        )
+
+    tk.Button(
+        card,
+        text="VERIFY ADMIN FACE + BLINK",
+        command=verify_identity,
+        bg=GREEN,
+        fg="#07111d",
+        font=("Segoe UI", 10, "bold"),
+        relief="flat",
+        pady=10,
+        cursor="hand2"
+    ).pack(
+        fill="x",
+        pady=(5, 8)
+    )
+
+    tk.Button(
+        card,
+        text="RESET PASSWORD",
+        command=reset_password,
+        bg=BLUE,
+        fg=WHITE,
+        font=("Segoe UI", 10, "bold"),
+        relief="flat",
+        pady=10,
+        cursor="hand2"
+    ).pack(
+        fill="x",
+        pady=4
+    )
+
+    tk.Button(
+        card,
+        text="CANCEL",
+        command=recovery.destroy,
+        bg=CARD2,
+        fg=TEXT,
+        font=("Segoe UI", 10),
+        relief="flat",
+        pady=8,
+        cursor="hand2"
+    ).pack(
+        fill="x",
+        pady=4
+    )
+
 def main():
     global root
 
@@ -4685,10 +6182,36 @@ def main():
         )
     )
 
-    show_login()
+    show_role_selection_screen()
 
     root.mainloop()
 
-
 if __name__ == "__main__":
     main()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

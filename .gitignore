@@ -6,3 +6,7 @@ users.txt
 face_model.yml
 camera_test.py
 test_encryption.py
+app.py.*_backup
+app.py.backup
+app_backup.py
+app_before_*.py
