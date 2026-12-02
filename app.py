@@ -4782,7 +4782,7 @@ def show_login(role):
     )
 
     root.geometry(
-        "560x650"
+        "700x850"
     )
 
     root.configure(
@@ -6188,6 +6188,8 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
 
 
 
